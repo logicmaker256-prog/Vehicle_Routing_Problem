@@ -1,0 +1,265 @@
+step() 完全仕様（厳密定義）
+
+0️⃣ step() の責務（最上位設計）
+
+step(action) は以下を 必ずこの順序で 実行する：#=== 修正
+
+0. reward, done 初期化
+1. 行動解釈
+2. 移動試行（建物・マップ外）
+3. 移動先での衝突判定（即終了）
+4. ロボット位置確定
+5. 人の更新
+6. 車の更新
+7. 更新後の衝突判定（即終了）
+8. 信号更新
+9. 配送・受け渡し
+10. 報酬加算
+11. 終了判定（成功 / Time limit）
+12. 観測生成
+
+👉 順序が重要
+👉 PPOは「報酬がいつ出るか」に極端に敏感
+
+1️⃣ 行動の解釈
+Action space
+
+0: 北      ( 0, -1)
+1: 南      ( 0, +1)
+2: 西      (-1,  0)
+3: 東      (+1,  0)
+4: 北西    (-1, -1)
+5: 北東    (+1, -1)
+6: 南西    (-1, +1)
+7: 南東    (+1, +1)
+8: 待機    ( 0,  0)
+
+dx, dy = ACTION_TABLE[action]
+
+2️⃣ ロボット移動の試行
+
+target_x = robot_x + dx
+target_y = robot_y + dy
+
+建物判定（静的衝突）
+
+if is_building(target_x, target_y):
+    # 移動失敗
+    target_x, target_y = robot_x, robot_y
+
+📌 重要
+・建物は「失敗」だが 終了ではない
+・無意味行動として時間罰のみ受ける
+
+3️⃣ 衝突判定（最優先・即終了）
+
+人・車との衝突
+
+if is_human_at(target_x, target_y):
+    done = True
+    reward = -1.0
+    info["collision"] = "human"
+    return obs, reward, done, info
+
+if is_car_at(target_x, target_y):
+    done = True
+    reward = -1.0
+    info["collision"] = "car"
+    return obs, reward, done, info
+
+📌 理由
+・「ぶつかった瞬間に終わる」環境は
+　危険回避を強く学習し、PPOが安定する
+
+4️⃣ ロボット位置の確定
+
+robot_x, robot_y = target_x, target_y
+
+5️⃣ 人の更新
+
+人の基本ルール
+・直進のみ
+・速度 = ロボットと同じ
+・歩道＋青信号横断歩道のみ通行
+・一定時間で迂回
+　　　or 
+　消滅して 別地点に再生成
+・画面外 → 反対側から再出現
+
+更新タイミング
+
+for human in humans:
+    human.move(signal_state)
+
+📌 重要
+ロボット移動「後」に更新
+→ 同時衝突の曖昧さを防ぐ
+
+6️⃣ 車の更新
+
+車の基本ルール
+
+・道のみ走行
+・左側通行
+・赤信号で停止
+・速度 = ロボットの3倍（= 3セル/step）
+・分岐時：70% 左折, 30% 直進
+・画面外 → 反対側から再出現
+
+for car in cars:
+    car.move(signal_state)
+
+📌 設計上の割り切り
+
+・1stepで3セル動くが中間衝突は
+　判定しない （簡略化・安定優先）
+
+7️⃣ 信号状態の更新
+
+signal_timer += 1
+signal_state = update_signal(signal_timer)
+
+信号1周期内変化
+
+青　15 Timestep
+黄　6 Timestep
+赤　15 Timestep
+
+信号①と②は 18Timestep 位相差
+📌 観測には残り時間は出さない
+
+8️⃣ 配送・受け渡し判定
+
+受け渡し場所
+
+if robot_at_pickup and not carrying:
+    carrying = True
+
+配送地点
+
+if robot_at_delivery and carrying and not delivered[site]:
+    delivered[site] = True
+    carrying = False
+    reward += DELIVERY_REWARD
+
+全配送完了＋帰還
+
+if all(delivered.values()) and robot_at_pickup:
+    done = True
+    reward += GOAL_REWARD
+
+9️⃣ 報酬設計（厳密）
+
+毎step共通
+
+reward = -0.001  # 時間経過罰
+reward += -0.002 # 行動罰
+
+追加罰
+
+if action == WAIT:
+    reward += -0.003
+
+if action in DIAGONAL:
+    reward += -0.003
+
+成功報酬
+
+DELIVERY_REWARD = +0.2
+GOAL_REWARD     = +1.0
+
+📌 比率が重要
+成功 ＞ 時間罰の累積
+失敗（衝突）＜ 最大成功
+
+🔟 終了判定まとめ
+
+条件が「True」になる
+
+・人に衝突
+・車に衝突
+・全配送完了＋帰還
+・Time limit
+
+1️⃣1️⃣ 観測生成（最後）
+
+obs = render_observation()
+return obs, reward, done, info
+
+📌 必ず最後
+PPO＋GRUが「次の状態」を正しく認識
+
+
+#=== 以下、追加仕様
+
+①「人・車更新後の衝突」が無視させない
+
+step() 内に「第二衝突判定」を追加
+
+5. 人・車の更新
+5.5 人・車更新後の衝突判定（即終了）
+
+仕様追加分
+
+・人・車の更新後、ロボット位置に人または車が存在する場合も衝突とみなし、エピソードを終了する
+
+📌 理由
+PPOは「後出し衝突」に弱い
+現実の交通ルールにも一致
+
+②建物判定とマップ外判定の優先順位
+
+・計算順序を以下の様にする
+
+移動先を計算
+   ↓
+[ マップ内？ ]
+   ├─ NO → 失敗（元の位置）
+   ↓ YES
+[ 建物？ ]
+   ├─ YES → 失敗（元の位置）
+   ↓ NO
+[ 人・車？ ]
+   ├─ YES → 衝突 → 即終了
+   ↓ NO
+移動成功
+
+現状
+
+以前の仕様で、マップ外 を 建物と定義したため、マップのない境界外と建物の判定があいまい。
+
+擬似コード
+
+if not in_map(target_x, target_y):
+    # マップ外 → 移動失敗
+elif is_building(target_x, target_y):
+    # マップ内の建物 → 移動失敗
+
+📌 理由
+
+境界条件のバグは学習を壊しやすい
+SLAM的にもマップ内か外かはっきりさせる
+
+③報酬初期化のタイミングがない
+
+推奨（PPO安定の鉄則）
+
+・step() 冒頭で必ず初期化
+
+reward = 0.0
+done = False
+info = {}
+
+・その後に：
+
+時間罰
+行動罰
+成功報酬
+失敗報酬
+
+を 加算方式 にする。
+
+📌 理由
+・early return（衝突）でも一貫した報酬
+　になる
+・デバッグが圧倒的に楽

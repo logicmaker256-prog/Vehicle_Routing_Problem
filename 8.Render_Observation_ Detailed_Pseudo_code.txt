@@ -1,0 +1,211 @@
+render_observation()擬似コード
+
+■前提
+
+・render_observation() は step() の
+　最後でのみ呼ばれる
+・衝突時は絶対に呼ばれない
+・描くのは step(action) がすべて終わった
+　後の世界
+・ロボット中心・世界座標固定・
+　トップダウン
+・Pythonで書かれColabで動作する
+
+■定数・テーブル
+
+# 観測サイズ
+H = W = 15
+R = H // 2   # 中心半径
+
+# --- Rチャンネル（静的） ---
+STATIC_COLOR = {
+    "building": 255,
+    "road":     180,
+    "sidewalk": 100,
+    "crossing": 130,
+    "empty":      0,
+}
+
+# --- Gチャンネル（動的） ---
+G_HUMAN   = 255
+G_CAR     = 180
+G_ROBOT   = 80
+
+# --- Bチャンネル（信号・目的） ---
+SIGNAL_COLOR = {
+    "green": 255,
+    "yellow": 170,
+    "red": 80,
+}
+
+B_DELIVERY = 200
+B_PICKUP   = 230
+
+■render_observation() 完全擬似コード
+
+RGBの役割り
+
+・Rチャンネル
+静的構造
+マップ（変わらない）
+・Gチャンネル
+動的存在
+人・車・ロボット
+・Bチャンネル
+状態・目的
+信号・ミッション
+
+👉 R / G / B は互いに影響しない
+👉 ただし 描く順序（優先度）は必要
+
+def render_observation(self):
+    """
+    step() のすべての更新が終わった後の
+    世界状態を 1 枚の RGB 画像として描画
+    する
+この関数は「次状態 s_{t+1}」を生成する。
+step(action) によるすべての更新が確定した後の世界を
+RGB画像としてそのまま写像する。
+"""
+
+    # obs[t+1] を生成
+    obs = np.zeros((H, W, 3), dtype=np.uint8)
+
+    for dy in range(-R, R + 1):
+        for dx in range(-R, R + 1):
+
+            # --- 世界座標 ---
+            wx = self.robot_x + dx
+            wy = self.robot_y + dy
+
+            # --- 画像座標 ---
+            ix = dx + R
+            iy = dy + R
+
+            # =========================
+            # 🔴 Rチャンネル：静的マップ
+            # =========================
+            if not self.in_bounds(wx, wy):
+                # マップ外は建物として描画
+                obs[iy, ix, 0] = STATIC_COLOR["building"]
+            else:
+                tile = self.map[wy][wx]  # building / road / sidewalk / crossing
+                obs[iy, ix, 0] = STATIC_COLOR[tile]
+
+#=== 追加
+
+if not self.in_bounds(wx, wy):
+    # マップ外は壁のみ。動的・状態情報
+    # は存在しない
+    continue
+
+#「地図があるか？」→「何の地形か？」
+# という順序になる
+
+            # =========================
+            # 🟢 Gチャンネル：動的
+            # 優先度：robot > human > car
+            # =========================
+            if wx == self.robot_x and wy == self.robot_y:
+                obs[iy, ix, 1] = G_ROBOT
+
+# マップ外でも human / car / signal 
+# をチェックしに行く(間違えではない)
+
+            elif self.is_human_at(wx, wy):
+                obs[iy, ix, 1] = G_HUMAN
+
+# こちらがわかりやすい
+# if self.in_bounds(wx, wy):
+# G/B の処理
+#
+#「マップ外は“壁の色だけ”で、それ以上
+# の情報はない」と明確になる
+
+            elif self.is_car_at(wx, wy):
+                obs[iy, ix, 1] = G_CAR
+
+            # =========================
+            # 🔵 Bチャンネル：信号・目的
+            # =========================
+
+# 優先度：pickup > delivery > signal
+
+            if self.is_signal_at(wx, wy):
+                state = self.signal_state(wx, wy)  # green / yellow / red
+                obs[iy, ix, 2] = SIGNAL_COLOR[state]
+
+            if self.is_delivery_site(wx, wy):
+                obs[iy, ix, 2] = B_DELIVERY
+
+            if self.is_pickup_site(wx, wy):
+                obs[iy, ix, 2] = B_PICKUP
+
+    return obs
+
+■step() 側との接続（衝突 return 含む）
+
+render_observation() が「どこで呼ばれるか」も重要なので、
+step() の骨格も一緒に示します。
+
+def step(self, action):
+
+    reward = 0.0
+    done = False
+    info = {}
+
+    # ① 行動解釈
+    dx, dy = ACTION_TABLE[action]
+
+    # ② 移動試行（マップ外・建物）
+    target_x = self.robot_x + dx
+    target_y = self.robot_y + dy
+
+    if not self.in_bounds(target_x, target_y):
+        target_x, target_y = self.robot_x, self.robot_y
+
+    elif self.is_building(target_x, target_y):
+        target_x, target_y = self.robot_x, self.robot_y
+
+    # ③ 移動先衝突（即終了）
+    if self.is_human_at(target_x, target_y):
+        return None, -1.0, True, {"collision": "human"}
+
+    if self.is_car_at(target_x, target_y):
+        return None, -1.0, True, {"collision": "car"}
+
+    # ④ ロボット位置確定
+    self.robot_x, self.robot_y = target_x, target_y
+
+    # ⑤ 人更新
+    for human in self.humans:
+        human.move(self.signal_state)
+
+    # ⑥ 車更新
+    for car in self.cars:
+        car.move(self.signal_state)
+
+    # ⑦ 更新後衝突（即終了）
+    if self.is_human_at(self.robot_x, self.robot_y):
+        return None, -1.0, True, {"collision": "human_after"}
+
+    if self.is_car_at(self.robot_x, self.robot_y):
+        return None, -1.0, True, {"collision": "car_after"}
+
+    # ⑧ 信号更新
+    self.update_signals()
+
+    # ⑨ 配送・受け渡し
+    self.handle_delivery(reward)
+
+    # ⑩ 報酬加算・終了判定
+    reward += self.compute_step_penalty(action)
+
+    if self.check_goal():
+        reward += GOAL_REWARD
+        done = True
+
+    # ⑪ 観測生成（ここだけ）
+    obs = self.render_observation()
+
+    return obs, reward, done, info

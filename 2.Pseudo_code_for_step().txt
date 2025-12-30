@@ -1,0 +1,77 @@
+def step(self, action):
+    reward = 0.0
+    terminated = False
+    truncated = False
+
+    # =========================
+    # 1. 行動 → 移動ベクトル
+    # =========================
+    dx, dy = ACTION_TO_DELTA[action]
+
+    # 共通ペナルティ
+    reward -= 0.002          # 行動コスト
+    reward -= 0.001          # 時間経過
+
+    if action == WAIT:
+        reward -= 0.003
+
+    if action in DIAGONAL_ACTIONS:
+        reward -= 0.003
+
+    # =========================
+    # 2. 移動先セル計算
+    # =========================
+    next_x = self.robot_x + dx
+    next_y = self.robot_y + dy
+
+    # =========================
+    # 3. 建物判定
+    # =========================
+    if self.map[next_y][next_x] == BUILDING:
+        # 移動失敗（位置変化なし）
+        pass
+
+    else:
+        # =========================
+        # 4. 人・車衝突判定
+        # =========================
+        if self.is_human_at(next_x, next_y):
+            reward -= COLLISION_PENALTY
+            terminated = True
+
+        if self.is_car_at(next_x, next_y):
+            reward -= COLLISION_PENALTY
+            terminated = True
+
+        if not terminated:
+            self.robot_x = next_x
+            self.robot_y = next_y
+
+    # =========================
+    # 5. 受け渡し判定
+    # =========================
+    if self.at_delivery_point():
+        reward += SMALL_REWARD
+        self.mark_delivered()
+
+    if self.all_delivered() and self.at_start_point():
+        reward += BIG_REWARD
+        terminated = True
+
+    # =========================
+    # 6. 人・車・信号更新
+    # =========================
+    self.update_signals()
+    self.update_humans()
+    self.update_cars()
+
+    # =========================
+    # 7. 観測生成
+    # =========================
+    obs = self.render_observation()
+
+    info = {
+        "delivered": self.delivered_count
+    }
+
+    return obs, reward, terminated, truncated, info

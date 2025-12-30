@@ -1,0 +1,46 @@
+CNN + GRU 設計仕様
+
+この観測は、1枚では不完全で、数stepの履歴で意味が出る
+👉 だから FrameStackよりRNN系が正解
+
+🔍 なぜ GRUなのか？
+・状態は短期（信号周期・人移動）
+　記憶は数stepで十分なので
+　LSTMでも可能
+・安定性・実装の容易性からGRUとした
+
+■地図・信号などの取り扱い
+
+・SLAM的に「長期地図」はCNN側が担う
+・GRUは「局所的な時間文脈」のみを担当
+
+🎯 なぜ CNN + GRU なのか
+CNN：
+👉 空間構造（道路・交差点・人配置）
+GRU：
+👉 時間変化（信号の遷移・人の流れ・自分の移動）
+
+🧩 入力仕様（確定）
+
+Input: (15, 15, 3)
+Time: 1 stepずつ GRU に流す
+
+🏗 推奨アーキテクチャ（PPO想定）
+
+・CNN 部分（軽量・十分）
+
+Conv2D(32, kernel=3, stride=1, padding=1) → ReLU
+Conv2D(64, kernel=3, stride=2, padding=1) → ReLU
+Conv2D(64, kernel=3, stride=2, padding=1) → ReLU
+Flatten
+👉 出力はだいたい 256～512次元
+
+・GRU 部分
+
+GRU(hidden_size=128)
+hidden_state は episode 内で保持
+done=True でリセット
+Policy / Value Head
+
+Policy: Linear(128 → action_dim)
+Value : Linear(128 → 1)

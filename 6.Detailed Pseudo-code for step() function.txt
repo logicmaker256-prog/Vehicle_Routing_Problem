@@ -1,0 +1,97 @@
+def step(action):
+
+    # 0️⃣ 初期化（必須）
+    reward = 0.0
+    done = False
+    info = {}
+
+    # 1️⃣ 行動解釈
+    dx, dy = ACTION_TABLE[action]
+    target_x = robot_x + dx
+    target_y = robot_y + dy
+
+    # 2️⃣ 移動試行（マップ外 → 建物）
+    if not in_map(target_x, target_y):
+        # マップ外：移動失敗
+        target_x, target_y = robot_x, robot_y
+
+    elif is_building(target_x, target_y):
+        # 建物：移動失敗
+        target_x, target_y = robot_x, robot_y
+
+    # 3️⃣ 移動先での衝突判定（即終了）
+    if is_human_at(target_x, target_y):
+        reward = -1.0
+        done = True
+        info["collision"] = "human"
+        obs = render_observation()
+        return obs, reward, done, info
+
+    if is_car_at(target_x, target_y):
+        reward = -1.0
+        done = True
+        info["collision"] = "car"
+        obs = render_observation()
+        return obs, reward, done, info
+
+    # 4️⃣ ロボット位置確定
+    robot_x, robot_y = target_x, target_y
+
+    # 5️⃣ 人の更新
+    for human in humans:
+        human.move(signal_state)
+
+    # 6️⃣ 車の更新
+    for car in cars:
+        car.move(signal_state)
+
+    # 7️⃣ 更新後の衝突判定（後出し衝突）
+    if is_human_at(robot_x, robot_y):
+        reward = -1.0
+        done = True
+        info["collision"] = "human_post"
+        obs = render_observation()
+        return obs, reward, done, info
+
+    if is_car_at(robot_x, robot_y):
+        reward = -1.0
+        done = True
+        info["collision"] = "car_post"
+        obs = render_observation()
+        return obs, reward, done, info
+
+    # 8️⃣ 信号更新
+    signal_timer += 1
+    signal_state = update_signal(signal_timer)
+
+    # 9️⃣ 配送・受け渡し
+    if robot_at_pickup and not carrying:
+        carrying = True
+
+    if robot_at_delivery and carrying and not delivered[site]:
+        delivered[site] = True
+        carrying = False
+        reward += DELIVERY_REWARD
+
+    if all(delivered.values()) and robot_at_pickup:
+        reward += GOAL_REWARD
+        done = True
+
+    # 🔟 報酬加算（時間・行動）
+    reward += -0.001  # 時間罰
+    reward += -0.002  # 行動罰
+
+    if action == WAIT:
+        reward += -0.003
+
+    if action in DIAGONAL:
+        reward += -0.003
+
+    # 1️⃣1️⃣ Time limit
+    if step_count >= TIME_LIMIT:
+        done = True
+
+    # 1️⃣2️⃣ 観測生成（必ず最後）
+    obs = render_observation()
+
+    return obs, reward, done, info
